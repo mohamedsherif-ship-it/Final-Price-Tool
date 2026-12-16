@@ -14,7 +14,7 @@ tr.m td{background:var(--hl)}tr.b td{font-weight:700}.rt{display:flex;gap:12px;f
 input[type=file]{margin:8px 0}.tabs{display:flex;gap:8px;margin:14px 0}.tab{background:var(--cd);color:var(--fg);border:1px solid var(--bd)}.tab.on{background:var(--ac);color:#fff}select{padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)}[hidden]{display:none!important}</style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script><script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script></head><body><main>
 <h1>Final Price Tool</h1><div class="mu" id="dbl"></div>
-<div class="tabs"><button class="tab on" id="tabm">Material pricing</button><button class="tab" id="taba">Panel pricing (Analysis)</button></div>
+<div class="tabs"><button class="tab on" id="tabm">Material pricing</button><button class="tab" id="taba">Panel pricing (Analysis)</button><button class="tab" id="tabc">Commercial offer</button></div>
 <div id="tmat"><div class="card"><b>1. Upload your material list (Excel)</b><br><span class="mu">Columns needed: SUPPLIERCODE, Quantity. Optional: DESCRIPTION, SERIAL, TABLECODE.</span><br><input type="file" id="mat" accept=".xls,.xlsx"></div>
 <div id="res" hidden>
 <div class="card"><b id="cnt"></b><div class="rt" style="margin:10px 0"><label>Euro market<input id="euroMarket" type="number" step="any"></label><label>Euro black<input id="euroBlack" type="number" step="any"></label><label>Discount factor<input id="disc" type="number" step="any"></label><label>Copper price<input id="copper" type="number" step="any"></label></div>
@@ -24,7 +24,11 @@ input[type=file]{margin:8px 0}.tabs{display:flex;gap:8px;margin:14px 0}.tab{back
 <div id="tan" hidden>
 <div class="card"><b>1. Analysis File</b><br><span class="mu">Upload the Q Analysis PDF (every panel with all its components, codes and quantities).</span><br><input type="file" id="anf" accept=".pdf"><div class="mu" id="aninfo"></div><button id="annext" disabled>Next</button></div>
 <div class="card" id="an2" hidden><b>2. Pricing Sheet</b><br><span class="mu">Upload the priced Excel from this tool, with any code or price edits you made in the Pricing tab.</span><br><input type="file" id="prf" accept=".xls,.xlsx"><div class="mu" id="prinfo"></div></div>
-<div id="anres" hidden><div class="card"><div class="rt" style="margin-bottom:10px"><label>Price basis<select id="mg"></select></label></div><div class="w"><table id="pt"></table></div><p class="mu" id="pnote"></p><button id="pdl">Download per-panel Excel</button></div><div id="pdet"></div></div>
+<div id="anres" hidden><div class="card"><div class="rt" style="margin-bottom:10px"><label>Price basis<select id="mg"></select></label><label>Project total price (EUR)<input id="tgt" type="number" step="any" placeholder="optional, e.g. 1800000" style="display:block;width:200px;padding:6px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--fg)"></label></div><div class="w"><table id="pt"></table></div><p class="mu" id="pnote"></p><button id="pdl">Download per-panel Excel</button></div><div id="pdet"></div></div>
+</div>
+<div id="tcm" hidden>
+<div class="card"><b>Commercial offer template (PDF)</b><br><span class="mu">Upload the commercial offer template. The final panel prices from the Panel pricing tab go into it.</span><br><input type="file" id="tpf" accept=".pdf"><div class="mu" id="tpinfo"></div></div>
+<div class="card"><b>Final prices</b><div class="mu" id="cmsum">Run the Panel pricing tab first (Analysis File, then Pricing Sheet).</div><br><button id="cgen" disabled>Generate Commercial Offer</button><div class="mu" id="cgnote">Not connected yet: it will be enabled once the template layout is mapped.</div></div>
 </div>
 <div class="card" id="admin" hidden><b>Admin: update database</b><br><span class="mu">Upload the new prices workbook (same sheets: ABB, NON ABB, Panels, TRILINE). Use now = this session only. To publish for everyone, download the new index.html and replace the file on your site.</span><br><input type="file" id="dbf" accept=".xls,.xlsx"><div class="mu" id="dbinfo"></div>
 <label class="mu">New admin password (optional)<input id="newpw" type="password" style="display:block;margin:4px 0 10px;padding:6px"></label><button id="dbpub" disabled hidden>Publish for everyone</button> <button id="dbuse" disabled>Use now</button> <button id="dbdl" disabled>Download new index.html</button> <button class="ln" id="out" hidden>Sign out</button></div>
@@ -188,7 +192,7 @@ function parseAnalysis(pages){
       for(const r of row){if(isLab(r.s))break;if(end!==null&&r.x-end>10)break;v+=(v?' ':'')+r.s;end=r.x+(r.w||0)}
       return v;
     };
-    const no=val(/^Item Number\s*:\s*(.*)$/);if(!no)return;
+    const no=val(/^Item Number\s*:\s*(.*)$/);
     const hd=it.find(i=>/^Discount$/i.test(i.s)),qh=it.find(i=>/^Qty$/i.test(i.s)),hy=(hd||qh||{y:200}).y;
     const qtyMax=.145*W,dMax=.565*W,cLo=.62*W,cHi=.715*W,tHi=.82*W,codeMin=.6*W;
     const qs=it.filter(i=>i.x<qtyMax&&/^\d+(\.\d+)?$/.test(i.s)&&i.y>hy+2).sort((a,b)=>a.y-b.y);
@@ -200,8 +204,12 @@ function parseAnalysis(pages){
       const codes=inRow.filter(x=>x.x>=codeMin&&x.y>q.y+5).sort((a,b)=>a.x-b.x).flatMap(x=>x.s.split(' ')).filter(t=>!/^(EX-W|EGP|CUR)$/.test(t)&&/^[A-Za-z0-9][A-Za-z0-9_+\-./]*$/.test(t)).flatMap(splitDup);
       return{qty:parseFloat(q.s),desc,oldUnit:num(cLo,cHi),oldTotal:num(cHi,tHi),codes:codes.sort((a,b)=>b.length-a.length)};
     }).filter(c=>c.codes.length);
-    out.push({no,bu:val(/^Item BU\s*:\s*(.*)$/),name:val(/^Item Name\s*:\s*(.*)$/),type:val(/^Item Type\s*:\s*(.*)$/),ip:val(/^Item IP\s*:\s*(.*)$/),amp:val(/^Rated Amp\s*:\s*(.*)$/),ka:val(/^Rated KA\s*:\s*(.*)$/),qty:parseFloat(val(/^Item Qty\s*:\s*(.*)$/))||1,page:pi+1,comps,oldTotal:comps.reduce((a,c)=>a+(c.oldTotal||0),0)});
+    if(!no){if(out.length&&comps.length)out[out.length-1].comps.push(...comps);return}
+    const ex=out.find(o=>o.no===no);
+    if(ex){ex.comps.push(...comps);ex.pages.push(pi+1);return}
+    out.push({no,bu:val(/^Item BU\s*:\s*(.*)$/),name:val(/^Item Name\s*:\s*(.*)$/),type:val(/^Item Type\s*:\s*(.*)$/),ip:val(/^Item IP\s*:\s*(.*)$/),amp:val(/^Rated Amp\s*:\s*(.*)$/),ka:val(/^Rated KA\s*:\s*(.*)$/),qty:parseFloat(val(/^Item Qty\s*:\s*(.*)$/))||1,page:pi+1,pages:[pi+1],comps});
   });
+  out.forEach(p=>{p.oldTotal=p.comps.reduce((x,c)=>x+(c.oldTotal||0),0)});
   return out;
 }
 function parsePricing(rows){
@@ -233,18 +241,29 @@ function costEUR(sec,u,P){
   const f=.2*P.euroBlack/P.euroMarket+.8;
   return sec==='ABB'?u*P.disc*f:sec==='PRO-E'?u*f:sec==='PANELS'?u:u/P.euroMarket;
 }
-function priceAnalysis(panels,PR,margin){
+const ZERO_D=/neutral\s+and\s+earth|main\s+incomer\s+bus\s?way/i,COPPER_D=/copper/i;
+function priceAnalysis(panels,PR,margin,target){
   const P=PR.P;
-  return panels.map(p=>{
-    let cost=0;const lines=p.comps.map(c=>{
-      const m=findPrice(PR,c.codes),code=c.codes[0];
-      if(!m)return{...c,code,price:null,sec:'',cost:null};
-      const e=costEUR(m.sec,m.unit*c.qty,P);cost+=e;
-      return{...c,code,price:m.unit,sec:m.sec,cost:e};
+  const res=panels.map(p=>{
+    let raw=0;const lines=p.comps.map(c=>{
+      const code=c.codes[0];
+      if(ZERO_D.test(c.desc))return{...c,code,price:0,sec:'ZERO',cost:0};
+      const m=findPrice(PR,c.codes);
+      let unit,sec;
+      if(m&&m.sec==='COPPER'){unit=m.unit;sec='COPPER'}
+      else if(COPPER_D.test(c.desc)){unit=P.copper;sec='COPPER'}
+      else if(m){unit=m.unit;sec=m.sec}
+      else return{...c,code,price:null,sec:'',cost:null};
+      const e=costEUR(sec,unit*c.qty,P);raw+=e;
+      return{...c,code,price:unit,sec,cost:e};
     });
-    const mg=margin>0?margin:1,tot=cost/mg;
-    return{...p,lines,cost:tot,per:tot/p.qty,egp:tot*P.euroMarket/p.qty,missing:lines.filter(l=>l.cost===null).length};
+    return{...p,lines,costRaw:raw,missing:lines.filter(l=>l.cost===null).length};
   });
+  const sum=res.reduce((a,p)=>a+p.costRaw,0);
+  let f=margin>0?1/margin:1;if(target>0&&sum>0)f=target/sum;
+  res.forEach(p=>{p.cost=p.costRaw*f;p.per=p.cost/p.qty;p.egp=p.per*P.euroMarket;p.lines.forEach(l=>{l.offer=l.cost===null?null:l.cost*f})});
+  res.factor=f;res.raw=sum;
+  return res;
 }
 
 if(typeof document!=='undefined'){
@@ -327,8 +346,8 @@ $('dbdl').onclick=async()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([h],{type:'text/html'}));a.download='index.html';a.click();
 };
 
-/* ---------- Panel pricing tab ---------- */
-let PANELS=null,PR=null,AN='',PRN='';
+/* ---------- Panel pricing + Commercial offer tabs ---------- */
+let PANELS=null,PR=null,AN='',PRN='',TPN='';
 const loadScript=u=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=()=>no(new Error('Could not load '+u));document.head.appendChild(s)});
 const PDFB='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 async function readPdf(file){
@@ -340,14 +359,15 @@ async function readPdf(file){
   }
   return pages;
 }
-function showTab(a){$('tmat').hidden=a;$('tan').hidden=!a;$('tabm').classList.toggle('on',!a);$('taba').classList.toggle('on',a)}
-$('tabm').onclick=()=>showTab(false);$('taba').onclick=()=>showTab(true);
+const TABS={m:['tmat','tabm'],a:['tan','taba'],c:['tcm','tabc']};
+function showTab(k){for(const t in TABS){$(TABS[t][0]).hidden=t!==k;$(TABS[t][1]).classList.toggle('on',t===k)}}
+Object.keys(TABS).forEach(k=>{$(TABS[k][1]).onclick=()=>showTab(k)});
 $('mg').innerHTML='<option value="0">Cost only</option>'+MARGINS.map(m=>`<option value="${m}">Price at margin ${m}</option>`).join('');
 $('anf').onchange=async ev=>{
   const fl=ev.target.files[0];if(!fl)return;$('aninfo').textContent='Reading PDF...';
   try{PANELS=parseAnalysis(await readPdf(fl));AN=fl.name;
     if(!PANELS.length)throw new Error('No panels found. Is this the Q Analysis PDF (with selectable text)?');
-    $('aninfo').textContent=`${PANELS.length} panels, ${PANELS.reduce((a,p)=>a+p.comps.length,0)} components found in ${fl.name}`;$('annext').disabled=false;
+    $('aninfo').textContent=`${PANELS.length} panels (by Item Number), ${PANELS.reduce((a,p)=>a+p.comps.length,0)} components found in ${fl.name}`;$('annext').disabled=false;
   }catch(x){PANELS=null;$('annext').disabled=true;$('aninfo').textContent='';alert(x.message)}
 };
 $('annext').onclick=()=>{$('an2').hidden=false;$('an2').scrollIntoView({behavior:'smooth'})};
@@ -356,33 +376,36 @@ $('prf').onchange=async ev=>{
   try{const wb=await rd(fl),ws=wb.Sheets['Pricing']||wb.Sheets[wb.SheetNames[0]];
     PR=parsePricing(XLSX.utils.sheet_to_json(ws,{header:1,defval:null}));PRN=fl.name;
     if(!PR.keys.length)throw new Error('No prices found. Upload the priced Excel produced by this tool (sheet "Pricing").');
-    $('prinfo').textContent=`${PR.keys.length} priced codes read from ${fl.name}. Rates: Euro market ${PR.P.euroMarket}, Euro black ${PR.P.euroBlack}, discount ${PR.P.disc}`;
+    $('prinfo').textContent=`${PR.keys.length} priced codes read from ${fl.name}. Rates: Euro market ${PR.P.euroMarket}, Euro black ${PR.P.euroBlack}, discount ${PR.P.disc}, copper ${PR.P.copper}`;
     renderAn();
   }catch(x){alert(x.message)}
 };
-$('mg').onchange=()=>renderAn();
+$('mg').onchange=()=>renderAn();$('tgt').oninput=()=>renderAn();
+$('tpf').onchange=ev=>{const fl=ev.target.files[0];TPN=fl?fl.name:'';$('tpinfo').textContent=fl?'Template loaded: '+fl.name:''};
 function renderAn(){
   if(!PANELS||!PR)return;
-  const mg=parseFloat($('mg').value)||0,R2=priceAnalysis(PANELS,PR,mg);$('anres').hidden=false;window.__AN=R2;
-  const tot=R2.reduce((a,p)=>a+p.cost,0),old=R2.reduce((a,p)=>a+p.oldTotal,0),miss=R2.reduce((a,p)=>a+p.missing,0);
-  $('pt').innerHTML='<tr><th>#</th><th>Panel</th><th>Type</th><th>Qty</th><th>Total EUR</th><th>Per panel EUR</th><th>Per panel EGP</th><th>Old analysis EGP</th><th>Unpriced</th></tr>'
-   +R2.map(p=>`<tr class="${p.missing?'m':''}"><td>${e(p.no)}</td><td>${e(p.name)}</td><td>${e(p.type)}</td><td>${p.qty}</td><td>${f(p.cost)}</td><td>${f(p.per)}</td><td>${f(p.egp)}</td><td>${f(p.oldTotal)}</td><td>${p.missing||''}</td></tr>`).join('')
-   +`<tr class="b"><td></td><td>Total (${R2.length} panels)</td><td></td><td></td><td>${f(tot)}</td><td></td><td></td><td>${f(old)}</td><td>${miss||''}</td></tr>`;
-  const cu=R2.flatMap(p=>p.lines).filter(l=>l.sec==='COPPER').length;
-  $('pnote').innerHTML=`Cost in EUR using the same logic as the Summary (${mg?'divided by margin '+mg+', ':''}EGP = EUR x Euro market ${PR.P.euroMarket}). "Old analysis EGP" is the total printed in the PDF, for reference only. Yellow rows have lines with no price in the Pricing Sheet.`+(cu?`<br><b>Check:</b> ${cu} copper line(s) are priced as quantity x the unit price in the sheet (copper price is per unit/kg in the Pricing tab; edit it there if the PDF quantity is in pieces).`:'');
-  $('pdet').innerHTML=R2.map(p=>`<details ${p.missing?'open':''}><summary>#${e(p.no)} ${e(p.name)} <span>${e(p.type)} x${p.qty} | ${f(p.per)} EUR per panel | ${p.lines.length} lines${p.missing?' | '+p.missing+' unpriced':''}</span></summary><div class="w"><table><tr><th>Qty</th><th>Description</th><th>Code</th><th>Section</th><th>Unit price (sheet)</th><th>Cost EUR</th></tr>${p.lines.map(l=>`<tr class="${l.cost===null?'m':''}"><td>${l.qty}</td><td>${e(l.desc)}</td><td>${e(l.code)}</td><td>${l.sec}</td><td>${l.price===null?'not found':f(l.price)}</td><td>${l.cost===null?'':f(l.cost)}</td></tr>`).join('')}</table></div></details>`).join('');
+  const mg=parseFloat($('mg').value)||0,tg=parseFloat($('tgt').value)||0,R2=priceAnalysis(PANELS,PR,mg,tg);$('anres').hidden=false;window.__AN=R2;
+  const tot=R2.reduce((a,p)=>a+p.cost,0),raw=R2.raw,old=R2.reduce((a,p)=>a+p.oldTotal,0),miss=R2.reduce((a,p)=>a+p.missing,0);
+  $('pt').innerHTML='<tr><th>Item</th><th>Panel</th><th>Type</th><th>Qty</th><th>Cost EUR</th><th>Price EUR</th><th>Per panel EUR</th><th>Per panel EGP</th><th>Old analysis EGP</th><th>Unpriced</th></tr>'
+   +R2.map(p=>`<tr class="${p.missing?'m':''}"><td>${e(p.no)}</td><td>${e(p.name)}</td><td>${e(p.type)}</td><td>${p.qty}</td><td>${f(p.costRaw)}</td><td>${f(p.cost)}</td><td>${f(p.per)}</td><td>${f(p.egp)}</td><td>${f(p.oldTotal)}</td><td>${p.missing||''}</td></tr>`).join('')
+   +`<tr class="b"><td></td><td>Total (${R2.length} items)</td><td></td><td></td><td>${f(raw)}</td><td>${f(tot)}</td><td></td><td></td><td>${f(old)}</td><td>${miss||''}</td></tr>`;
+  $('pnote').innerHTML=`Cost = same logic as the Summary (NON ABB and copper divided by Euro market ${PR.P.euroMarket}, ABB after discount and the 20/80 split). `
+   +(tg>0?`Project total price ${f(tg)} EUR: every price is multiplied by <b>${R2.factor.toFixed(4)}</b>.`:mg?`Prices = cost / ${mg}.`:'Prices = cost.')
+   +` Lines with "Copper" use the copper price in the sheet; Neutral and Earth bars and Main Incomer Busway are priced at zero. Yellow rows have lines with no price in the Pricing Sheet.`;
+  $('pdet').innerHTML=R2.map(p=>`<details ${p.missing?'open':''}><summary>Item ${e(p.no)}: ${e(p.name)} <span>${e(p.type)} x${p.qty} | ${f(p.per)} EUR per panel | ${p.lines.length} lines${p.missing?' | '+p.missing+' unpriced':''}</span></summary><div class="w"><table><tr><th>Qty</th><th>Description</th><th>Code</th><th>Section</th><th>Unit price (sheet)</th><th>Cost EUR</th><th>Price EUR</th></tr>${p.lines.map(l=>`<tr class="${l.cost===null?'m':''}"><td>${l.qty}</td><td>${e(l.desc)}</td><td>${e(l.code)}</td><td>${l.sec}</td><td>${l.price===null?'not found':f(l.price)}</td><td>${l.cost===null?'':f(l.cost)}</td><td>${l.offer===null?'':f(l.offer)}</td></tr>`).join('')}</table></div></details>`).join('');
+  $('cmsum').innerHTML=`${R2.length} items, project price <b>${f(tot)} EUR</b>${tg>0?' (scaled x'+R2.factor.toFixed(4)+')':''}. Cost ${f(raw)} EUR.`;
 }
 $('pdl').onclick=async()=>{
   if(typeof ExcelJS==='undefined'){alert('Excel library did not load. Check your internet connection and reload.');return}
   try{const R2=window.__AN,wb=new ExcelJS.Workbook(),a=wb.addWorksheet('Panel prices'),d=wb.addWorksheet('Details');
     const hd=(w,c)=>w.addRow(c).eachCell(x=>{x.font={bold:true};x.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFC0C0C0'}}});
-    a.columns=[{width:8},{width:28},{width:14},{width:8},{width:16},{width:16},{width:16},{width:18},{width:10}];
-    hd(a,['#','Panel','Type','Qty','Total EUR','Per panel EUR','Per panel EGP','Old analysis EGP','Unpriced']);
-    R2.forEach(p=>a.addRow([p.no,p.name,p.type,p.qty,p.cost,p.per,p.egp,p.oldTotal,p.missing||null]));
-    a.eachRow((r,n)=>{if(n>1)[5,6,7,8].forEach(c=>r.getCell(c).numFmt='#,##0.00')});
-    d.columns=[{width:8},{width:26},{width:8},{width:60},{width:26},{width:12},{width:16},{width:14}];
-    hd(d,['#','Panel','Qty','Description','Code','Section','Unit price (sheet)','Cost EUR']);
-    R2.forEach(p=>p.lines.forEach(l=>d.addRow([p.no,p.name,l.qty,l.desc,l.code,l.sec,l.price,l.cost])));
+    a.columns=[{width:8},{width:28},{width:14},{width:8},{width:14},{width:14},{width:16},{width:16},{width:18},{width:10}];
+    hd(a,['Item','Panel','Type','Qty','Cost EUR','Price EUR','Per panel EUR','Per panel EGP','Old analysis EGP','Unpriced']);
+    R2.forEach(p=>a.addRow([p.no,p.name,p.type,p.qty,p.costRaw,p.cost,p.per,p.egp,p.oldTotal,p.missing||null]));
+    a.eachRow((r,n)=>{if(n>1)[5,6,7,8,9].forEach(c=>r.getCell(c).numFmt='#,##0.00')});
+    d.columns=[{width:8},{width:26},{width:8},{width:60},{width:26},{width:12},{width:16},{width:14},{width:14}];
+    hd(d,['Item','Panel','Qty','Description','Code','Section','Unit price (sheet)','Cost EUR','Price EUR']);
+    R2.forEach(p=>p.lines.forEach(l=>d.addRow([p.no,p.name,l.qty,l.desc,l.code,l.sec,l.price,l.cost,l.offer])));
     const buf=await wb.xlsx.writeBuffer(),u=document.createElement('a');
     u.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
     u.download=(AN||'analysis').replace(/\.pdf$/i,'')+'_panel_prices.xlsx';u.click();
