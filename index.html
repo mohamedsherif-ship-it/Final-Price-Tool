@@ -28,7 +28,7 @@ input[type=file]{margin:8px 0}.tabs{display:flex;gap:8px;margin:14px 0}.tab{back
 </div>
 <div id="tcm" hidden>
 <div class="card"><b>Commercial offer template (PDF)</b><br><span class="mu">Upload the commercial offer template. The final panel prices from the Panel pricing tab go into it.</span><br><input type="file" id="tpf" accept=".pdf"><div class="mu" id="tpinfo"></div></div>
-<div class="card"><b>Offer details</b><div class="rt" style="margin:8px 0"><label>Offer No.<input id="cof" style="width:240px"></label><label>Date<input id="cdt" style="width:120px"></label><label>Unit prices<select id="crd"><option value="1">Whole EUR (balanced to the total)</option><option value="0">2 decimals</option></select></label></div><div class="mu" id="cmsum">Run the Panel pricing tab first (Analysis File, then Pricing Sheet).</div><div class="w"><table id="cmt"></table></div><br><button id="cgen" disabled>Generate Commercial Offer</button><div class="mu" id="cgnote"></div></div>
+<div class="card"><b>Final prices</b><div class="rt" style="margin:8px 0"><label>Unit prices<select id="crd"><option value="1">Whole EUR (balanced to the total)</option><option value="0">2 decimals</option></select></label></div><div class="mu">The offer number, date, project name, signatures and conditions stay exactly as in the template you upload. Only the price list (and the page numbers) change.</div><div class="mu" id="cmsum">Run the Panel pricing tab first (Analysis File, then Pricing Sheet).</div><div class="w"><table id="cmt"></table></div><br><button id="cgen" disabled>Generate Commercial Offer</button><div class="mu" id="cgnote"></div></div>
 </div>
 <div class="card" id="admin" hidden><b>Admin: update database</b><br><span class="mu">Upload the new prices workbook (same sheets: ABB, NON ABB, Panels, TRILINE). Use now = this session only. To publish for everyone, download the new index.html and replace the file on your site.</span><br><input type="file" id="dbf" accept=".xls,.xlsx"><div class="mu" id="dbinfo"></div>
 <label class="mu">New admin password (optional)<input id="newpw" type="password" style="display:block;margin:4px 0 10px;padding:6px"></label><button id="dbpub" disabled hidden>Publish for everyone</button> <button id="dbuse" disabled>Use now</button> <button id="dbdl" disabled>Download new index.html</button> <button class="ln" id="out" hidden>Sign out</button></div>
@@ -306,10 +306,10 @@ function offerItems(R2,opt){
   return{items,total,note};
 }
 const fmt2=n=>n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
-/* --- content-stream helpers: remove (not just cover) the template's old text --- */
+/* --- content-stream helpers: parse the template's pages into units, analyse the price table, rebuild --- */
 function csDecode(L,doc,page){
   const c=page.node.Contents(),arr=c instanceof L.PDFArray?c.asArray().map(r=>doc.context.lookup(r)):[c];
-  return arr.map(st=>{const u=L.decodePDFRawStream(st).decode();let t='';for(let i=0;i<u.length;i+=8192)t+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return t}).join('\n').split('\n');
+  return arr.map(st=>{const u=L.decodePDFRawStream(st).decode();let t='';for(let i=0;i<u.length;i+=8192)t+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return t}).join('\n').split(/\r?\n/);
 }
 function csSet(L,doc,page,lines,trash){
   const old=page.node.get(L.PDFName.of('Contents'));
@@ -317,146 +317,234 @@ function csSet(L,doc,page,lines,trash){
   const t=lines.join('\n'),u=new Uint8Array(t.length);for(let i=0;i<t.length;i++)u[i]=t.charCodeAt(i)&255;
   page.node.set(L.PDFName.of('Contents'),doc.context.register(doc.context.flateStream(u)));
 }
-const csBlockY=(blk,H)=>{for(const l of blk){const m=/(-?[\d.]+) (-?[\d.]+) Td$/.exec(l)||/(?:-?[\d.]+ ){4}(-?[\d.]+) (-?[\d.]+) Tm$/.exec(l);if(m)return H-parseFloat(m[2])}return null};
-function csFilter(lines,H,o){
-  const out=[];let i=0;
-  const dropText=blk=>{const y=csBlockY(blk,H);return y!==null&&((o.cut!=null&&y>o.cut)||(o.header&&y>=o.header[0]&&y<=o.header[1]))};
-  while(i<lines.length){
-    const l=lines[i];
-    if(l==='q'){
-      let d=1,j=i+1;while(j<lines.length&&d>0){if(lines[j]==='q')d++;else if(lines[j]==='Q')d--;j++}
-      const blk=lines.slice(i,j);
-      if(!(blk.includes('BT')&&dropText(blk)))out.push(...blk);
-      i=j;continue;
-    }
-    if(l==='BT'){
-      let j=i+1;while(j<lines.length&&lines[j]!=='ET')j++;
-      const blk=lines.slice(i,j+1);
-      if(!dropText(blk))out.push(...blk);
-      i=j+1;continue;
-    }
-    const m=/^(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) re$/.exec(l);
-    if(m&&/^f\*?$/.test(lines[i+1]||'')){
-      const top=H-(parseFloat(m[2])+parseFloat(m[4]));
-      if(!(o.cut!=null&&top>=o.cut))out.push(l,lines[i+1]);
-      i+=2;continue;
-    }
-    out.push(l);i++;
-  }
-  let dep=0;const fin=[];
-  out.forEach(l=>{if(/\b(BDC|BMC)\s*$/.test(l)){dep++;fin.push(l)}else if(/^EMC\s*$/.test(l)){if(dep>0){dep--;fin.push(l)}}else fin.push(l)});
-  while(dep-->0)fin.push('EMC');
-  return fin;
+function fontInfo(L,page){
+  const out={};
+  try{const fd=page.node.Resources().lookup(L.PDFName.of('Font'),L.PDFDict);
+    fd.keys().forEach(k=>{const f=fd.lookup(k,L.PDFDict),b=f.get(L.PDFName.of('BaseFont')),st=f.get(L.PDFName.of('Subtype'));out[String(k).slice(1)]={base:b?String(b):'',cid:!!st&&/Type0/.test(String(st))}})}catch(e){}
+  return out;
 }
 function csUnescape(s){return s.replace(/\\([nrtbf()\\]|[0-7]{1,3})/g,(m,g)=>({n:'\n',r:'\r',t:'\t',b:'\b',f:'\f','(':'(',')':')','\\':'\\'}[g]||String.fromCharCode(parseInt(g,8))))}
-function csShown(line,fontName){
+function csShown(line,fi){
   let s='';const re=/\((?:\\.|[^\\)])*\)|<([0-9A-Fa-f\s]+)>/g;let q;
   while((q=re.exec(line))){
     if(q[1]!==undefined){const h=q[1].replace(/\s+/g,'');
-      if(/^C2_/.test(fontName)){for(let i=0;i+3<h.length;i+=4){const c=parseInt(h.slice(i,i+4),16);s+=String.fromCharCode(c+29)}}
+      if(fi&&fi.cid){for(let i=0;i+3<h.length;i+=4)s+=String.fromCharCode(parseInt(h.slice(i,i+4),16)+29)}
       else for(let i=0;i+1<h.length;i+=2)s+=String.fromCharCode(parseInt(h.slice(i,i+2),16));
     }else s+=csUnescape(q[0].slice(1,-1));
   }
   return s;
 }
-function csFooter(L,doc,page,lines,H,y0,y1){
-  const fonts={};try{const fd=page.node.Resources().lookup(L.PDFName.of('Font'),L.PDFDict);fd.keys().forEach(k=>{const f=fd.lookup(k,L.PDFDict),b=f.get(L.PDFName.of('BaseFont'));fonts[String(k).slice(1)]=b?String(b):''})}catch(e){}
-  const texts=[],rects=[];let gray=0,fn='',sz=9;
-  for(let i=0;i<lines.length;i++){
-    let l=lines[i],m;
-    if((m=/^([\d.]+) g$/.exec(l)))gray=parseFloat(m[1]);
-    else if(l==='BT'){
-      let j=i+1,lx=0,ly=0,run=null;
-      const flush=()=>{if(run&&run.s.trim()&&run.yt>=y0&&run.yt<=y1)texts.push(run);run=null};
-      for(;j<lines.length&&lines[j]!=='ET';j++){
-        const t=lines[j];let k;
-        if((k=/\/(\S+) ([\d.]+) Tf/.exec(t))){fn=k[1];sz=parseFloat(k[2])}
-        if((k=/(-?[\d.]+) (-?[\d.]+) (?:Td|TD)$/.exec(t))){flush();lx+=parseFloat(k[1]);ly+=parseFloat(k[2])}
-        else if((k=/(?:-?[\d.]+ ){4}(-?[\d.]+) (-?[\d.]+) Tm$/.exec(t))){flush();lx=parseFloat(k[1]);ly=parseFloat(k[2])}
-        if(/(TJ|Tj)$/.test(t)){
-          if(!run)run={s:'',x:lx,yt:H-ly,size:sz,bold:false};
-          run.s+=csShown(t,fn);run.size=sz;if(/bold/i.test(fonts[fn]||''))run.bold=true;
-        }
+const PAINT=/^(S|s|f|f\*|B|B\*|b|b\*)$/;
+function csUnits(lines,H,fonts){
+  const U=[];let i=0;
+  const textRuns=blk=>{
+    let fn='',sz=9,lx=0,ly=0,run=null;const runs=[];
+    const flush=()=>{if(run&&run.text.length)runs.push(run);run=null};
+    for(const t of blk){
+      let k;
+      if((k=/\/(\S+) ([\d.]+) Tf/.exec(t))){fn=k[1];sz=parseFloat(k[2])}
+      if((k=/(?:-?[\d.]+ ){4}(-?[\d.]+) (-?[\d.]+) Tm$/.exec(t))){flush();lx=parseFloat(k[1]);ly=parseFloat(k[2])}
+      else if((k=/(-?[\d.]+) (-?[\d.]+) (?:Td|TD)$/.exec(t))){flush();lx+=parseFloat(k[1]);ly+=parseFloat(k[2])}
+      if(/(TJ|Tj)$/.test(t)){
+        if(!run)run={x:lx,yt:H-ly,size:sz,font:fn,base:(fonts[fn]||{}).base||'',bold:false,text:''};
+        run.text+=csShown(t,fonts[fn]);run.size=sz;if(/bold/i.test((fonts[fn]||{}).base||''))run.bold=true;
       }
-      flush();i=j;
-    }else if((m=/^(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) re$/.exec(l))&&/^f\*?$/.test(lines[i+1]||'')){
-      const top=H-(parseFloat(m[2])+parseFloat(m[4]));
-      if(top>=y0&&top<=y1)rects.push({x:parseFloat(m[1]),top,w:parseFloat(m[3]),h:parseFloat(m[4]),gray});
     }
+    flush();return runs;
+  };
+  const segs=blk=>{
+    const S=[];let pm=null;
+    blk.forEach((l,k)=>{let m;
+      if((m=/^(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) re$/.exec(l))){
+        if(/^W\*? n$/.test(blk[k+1]||''))return;                       // clip rectangle, not a drawn line
+        const x=+m[1],y=+m[2],w=+m[3],h=+m[4];S.push({x0:x,x1:x+w,y0:H-(y+h),y1:H-y});
+      }else if((m=/^(-?[\d.]+) (-?[\d.]+) m$/.exec(l)))pm=[+m[1],+m[2]];
+      else if((m=/^(-?[\d.]+) (-?[\d.]+) l$/.exec(l))&&pm){const x=+m[1],y=+m[2];S.push({x0:Math.min(pm[0],x),x1:Math.max(pm[0],x),y0:H-Math.max(pm[1],y),y1:H-Math.min(pm[1],y)});pm=[x,y]}
+    });
+    return S;
+  };
+  const gU=gs=>gs.length?{x0:Math.min(...gs.map(g=>g.x0)),x1:Math.max(...gs.map(g=>g.x1)),y0:Math.min(...gs.map(g=>g.y0)),y1:Math.max(...gs.map(g=>g.y1))}:null;
+  while(i<lines.length){
+    const l=lines[i];
+    if(l==='q'){
+      let d=1,j=i+1;while(j<lines.length&&d>0){if(lines[j].trim()==='q')d++;else if(lines[j].trim()==='Q')d--;j++}
+      const closed=d===0,blk=lines.slice(i,j);
+      if(blk.filter(x=>x==='BT').length>1||blk.length>80){
+        // a wrapper (for example added by pdf-lib around old content): keep it, analyse what is inside
+        U.push({t:'other',lines:['q'],y:null});
+        U.push(...csUnits(closed?blk.slice(1,-1):blk.slice(1),H,fonts));
+        if(closed)U.push({t:'other',lines:['Q'],y:null});
+      }
+      else if(blk.includes('BT')){const runs=textRuns(blk);U.push({t:'text',lines:blk,runs,y:runs.length?runs[0].yt:null})}
+      else if(blk.some(x=>PAINT.test(x))){const gs=segs(blk),g=gU(gs);U.push({t:'path',lines:blk,gs,g,y:g?g.y0:null})}
+      else U.push({t:'other',lines:blk,y:null});
+      i=j;continue;
+    }
+    if(l==='BT'){
+      let j=i+1;while(j<lines.length&&lines[j]!=='ET')j++;
+      const blk=lines.slice(i,j+1),runs=textRuns(blk);U.push({t:'text',lines:blk,runs,y:runs.length?runs[0].yt:null});i=j+1;continue;
+    }
+    const m=/^(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) re$/.exec(l);
+    if(m&&/^f\*?$/.test(lines[i+1]||'')){
+      const blk=[l,lines[i+1]],gs=segs([l]),g=gU(gs);U.push({t:'path',lines:blk,gs,g,y:g?g.y0:null});i+=2;continue;
+    }
+    U.push({t:'other',lines:[l],y:null});i++;
   }
-  return{texts,rects};
+  return U;
 }
+function csFlatten(U){
+  const out=[];U.forEach(u=>out.push(...u.lines));
+  let dep=0;const fin=[];
+  out.forEach(l=>{if(/\b(BDC|BMC)\s*$/.test(l)){dep++;fin.push(l)}else if(/^EMC\s*$/.test(l)){if(dep>0){dep--;fin.push(l)}}else fin.push(l)});
+  while(dep-->0)fin.push('EMC');
+  let qd=0;const res=[];
+  fin.forEach(l=>{const t=l.trim();if(t==='q'){qd++;res.push(l)}else if(t==='Q'){if(qd>0){qd--;res.push(l)}}else res.push(l)});
+  return res;
+}
+const thinH=g=>g&&(g.y1-g.y0)<3.2&&(g.x1-g.x0)>6, thinV=g=>g&&(g.x1-g.x0)<3.2&&(g.y1-g.y0)>6;
+const cluster=(a,tol)=>{const s=a.slice().sort((p,q)=>p-q),o=[];s.forEach(v=>{const l=o[o.length-1];if(l&&v-l.s/l.n<=tol){l.s+=v;l.n++}else o.push({s:v,n:1})});return o.map(c=>c.s/c.n)};
+const median=a=>{const s=a.slice().sort((p,q)=>p-q);return s.length?s[Math.floor(s.length/2)]:0};
+/* page analysis: price table geometry, header runs, footer */
+function csAnalyse(U,W,H){
+  const runs=[];U.forEach(u=>{if(u.t==='text')u.runs.forEach(r=>runs.push(r))});
+  const text=runs.map(r=>r.text).join(' ');
+  const textPrice=/\bEURO\b|Unit\s*Price|Total\s*Price|ITEM\s*No|Price\s*List/.test(text);
+  const decoration=g=>thinH(g)&&(g.x1-g.x0)>=.78*W&&g.y0>=H-150;
+  const segsAll=U.filter(u=>u.t==='path').flatMap(u=>u.gs);
+  const hl=segsAll.filter(g=>thinH(g)&&!decoration(g)).map(g=>({y:(g.y0+g.y1)/2,x0:g.x0,x1:g.x1,th:Math.max(g.y1-g.y0,.3)}));
+  const vl=segsAll.filter(thinV).map(g=>({x:(g.x0+g.x1)/2,y0:g.y0,y1:g.y1}));
+  const title=runs.find(r=>/price\s*list/i.test(r.text));
+  const wide=hl.filter(l=>(l.x1-l.x0)>=.5*W).sort((a,b)=>a.y-b.y);
+  const rule=title?wide.filter(l=>l.y<title.yt).sort((a,b)=>b.y-a.y)[0]:wide[0];
+  const tbl=wide.filter(l=>(!title||l.y>title.yt-2)&&(!rule||l.y>rule.y+.5));
+  const Ys=cluster(tbl.map(l=>l.y),1.6);
+  const isPrice=textPrice||Ys.length>=4;   // middle pages of a long price list have rows but none of the title words
+  return{runs,isPrice,hl,vl,title,ruleY:rule?rule.y:null,Ys,tblX:tbl.length?[Math.min(...tbl.map(l=>l.x0)),Math.max(...tbl.map(l=>l.x1))]:null,th:median(tbl.map(l=>l.th)),decoration};
+}
+const RH_GUESS=(h,Ys)=>Ys.length>2?Ys[2]-Ys[1]:22;
 async function buildOfferPdf(L,tplBytes,d){
   const{PDFDocument,StandardFonts,rgb}=L;
   const src=await PDFDocument.load(tplBytes),doc=await PDFDocument.create(),pgs=src.getPages(),trash=new Set();
-  if(pgs.length<3)throw new Error('The template must have a cover page, a price list page and a continuation page (at least 3 pages).');
-  const W=pgs[0].getWidth(),H=pgs[0].getHeight(),HDR=[80,118];doc.setTitle('Commercial Offer');
+  if(pgs.length<2)throw new Error('The template must be a commercial offer PDF (cover, price list, conditions).');
+  const W=pgs[0].getWidth(),H=pgs[0].getHeight();
+  doc.setTitle('Commercial Offer');
   const reg=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);
   const tim=await doc.embedFont(StandardFonts.TimesRoman),timB=await doc.embedFont(StandardFonts.TimesRomanBold);
-  const bk=rgb(0,0,0);
-  const RH=21.85,XS=[60.7,104.8,283.3,321.2,392,467.4],TOP1=164.8,HEADB=184.3,TOP2=124.0,LIM=775,TOTH=27.3,FOOT_H=95;
-  // footer (note + signatures) copied from the template's continuation page
-  const ft=csFooter(L,src,pgs[2],csDecode(L,src,pgs[2]),H,250,345);
-  // ---- pagination ----
-  const items=d.items,N=items.length,groups=[],cap1=21;
-  groups.push(items.slice(0,Math.min(N,cap1)));let i=groups[0].length;
-  const fitsLast=(startY,r)=>startY+r*RH+TOTH+FOOT_H+3.9<=LIM;
-  while(i<N){
-    const rem=N-i,lastCap=Math.floor((LIM-TOP2-TOTH-FOOT_H-3.9)/RH);
-    const take=rem<=lastCap?rem:Math.min(rem,Math.floor((LIM-TOP2)/RH));
-    groups.push(items.slice(i,i+take));i+=take;
+  const bk=rgb(0,0,0),wd=(f,s,z)=>f.widthOfTextAtSize(String(s),z);
+  // ---- read every page of the template ----
+  const info=pgs.map(p=>{const fonts=fontInfo(L,p),U=csUnits(csDecode(L,src,p),H,fonts);return{U,A:csAnalyse(U,W,H)}});
+  let last=0;for(let ix=1;ix<pgs.length;ix++){if(info[ix].A.isPrice)last=ix;else break}
+  if(last<1)throw new Error('Could not find the Price List in the template. Upload a commercial offer PDF made by the Access report.');
+  const A1=info[1].A,AL=info[last].A,YL=AL.Ys;
+  if(!A1.title||A1.ruleY===null||A1.Ys.length<2||YL.length<2)throw new Error('Could not read the price table of the template (lines not found).');
+  const TOP1=A1.Ys[0],HEADB=A1.Ys[1];
+  // column lines: any vertical line that touches the table (they may be drawn per row, so look at the first row too)
+  const vx=A1.vl.filter(v=>v.y1>TOP1+2&&v.y0<HEADB+RH_GUESS(HEADB,A1.Ys)&&v.x>=A1.tblX[0]-3&&v.x<=A1.tblX[1]+3).map(v=>v.x);
+  const XS=cluster(vx,1.8);
+  if(XS.length!==6)throw new Error('Could not read the table columns of the template (found '+XS.length+' column lines, expected 6).');
+  const n=YL.length,TB=YL[n-1],TOTTOP=YL[n-2],TOTH=TB-TOTTOP;
+  const gaps=[];const pushG=(Y,a,b)=>{for(let k=a+1;k<=b;k++)gaps.push(Y[k]-Y[k-1])};
+  if(last===1)pushG(YL,1,n-2);else{pushG(A1.Ys,1,A1.Ys.length-1);pushG(YL,0,n-2)}
+  const RH=median(gaps.filter(g=>g>8))||22*(H/792.66);
+  const RULE=A1.ruleY,TOP2=last>=2?info[2].A.Ys[0]:RULE+2.1;
+  const TH=Math.min(1.2,Math.max(.5,A1.th||.9));
+  const decos=info.flatMap(x=>x.U.filter(u=>u.t==='path').flatMap(u=>u.gs.filter(g=>x.A.decoration(g)).map(g=>g.y0)));
+  const LIM=decos.length?Math.min(...decos)-6:H-17.7;
+  // ---- text geometry of the old table (re-used for the new rows) ----
+  const inRows=r=>r.yt>HEADB+1&&r.yt<(last===1?YL[n-2]:A1.Ys[A1.Ys.length-1])+1&&r.text.trim();
+  const rowRuns=A1.runs.filter(inRows);
+  const first=rowRuns.filter(r=>r.yt<HEADB+RH+1);
+  const BO=first.length?median(first.map(r=>r.yt-HEADB)):.61*RH,RSZ=first.length?first[0].size:7.65;
+  const anchor=c=>{
+    const rs=rowRuns.filter(r=>r.x>=XS[c]-1&&r.x<XS[c+1]),mid=(XS[c]+XS[c+1])/2,prior=c===1?'left':'center';
+    if(!rs.length)return prior==='left'?{t:'left',v:XS[c]+3.6}:{t:'center',v:mid};
+    const sd=a=>{const m=a.reduce((p,q)=>p+q,0)/a.length;return Math.sqrt(a.reduce((p,q)=>p+(q-m)*(q-m),0)/a.length)};
+    const o={left:rs.map(r=>r.x),center:rs.map(r=>r.x+wd(reg,r.text,r.size)/2),right:rs.map(r=>r.x+wd(reg,r.text,r.size))};
+    let best=prior,bs=sd(o[prior])-.01;for(const t of['left','center','right']){const s=sd(o[t]);if(s<bs){bs=s;best=t}}
+    return{t:best,v:o[best].reduce((p,q)=>p+q,0)/o[best].length};
+  };
+  const AN=[0,1,2,3,4].map(anchor);
+  const hdrRuns=A1.runs.filter(r=>r.yt>TOP1&&r.yt<HEADB&&r.text.trim()).sort((a,b)=>a.x-b.x);
+  const HB=hdrRuns.length?median(hdrRuns.map(r=>r.yt-TOP1)):.65*(HEADB-TOP1),HSZ=hdrRuns.length?hdrRuns[0].size:8.6;
+  const HC=[0,1,2,3,4].map(c=>{const r=hdrRuns.find(r=>r.x>=XS[c]-1&&r.x<XS[c+1]);return r?r.x+wd(bold,r.text,r.size)/2:(XS[c]+XS[c+1])/2});
+  const totRuns=AL.runs.filter(r=>r.yt>TOTTOP&&r.yt<TB&&r.text.trim());
+  const wordsR=totRuns.find(r=>/[A-Za-z]{3}/.test(r.text)),numR=totRuns.find(r=>/^[\d,]+\.\d\d$/.test(r.text.trim()));
+  const WX=wordsR?wordsR.x:XS[0]+4.6,WO=wordsR?wordsR.yt-TOTTOP:.42*TOTH,WS=wordsR?wordsR.size:7.65;
+  const NR=numR?numR.x+wd(numR.bold?bold:reg,numR.text.trim(),numR.size):XS[5]-16.9,NO=numR?numR.yt-TOTTOP:.39*TOTH,NS=numR?numR.size:9.58;
+  // ---- footer (notes / signatures) = everything under the old total row ----
+  const fRuns=[],fRects=[];
+  info[last].U.forEach(u=>{
+    if(u.t==='text'&&u.y!==null&&u.y>TB+.5)u.runs.forEach(r=>{if(r.text.trim())fRuns.push(r)});
+    else if(u.t==='path')u.gs.forEach(g=>{if(g.y0>TB+.5&&!AL.decoration(g))fRects.push(g)});
+  });
+  const fBottom=Math.max(TB,...fRuns.map(r=>r.yt+2),...fRects.map(g=>g.y1)),footH=fBottom-TB;
+  // ---- pagination (computed from the template's own geometry) ----
+  const items=d.items,N=items.length;
+  const cap1=Math.max(1,Math.floor((LIM-HEADB)/RH)),capC=Math.max(1,Math.floor((LIM-TOP2)/RH));
+  const need=TOTH+footH,capL1=Math.floor((LIM-HEADB-need)/RH),capLC=Math.floor((LIM-TOP2-need)/RH),minLast=Math.min(2,Math.max(1,capLC));
+  if(globalThis.__DBG)console.log('geometry',JSON.stringify({W,H,TOP1,HEADB,TOP2,RH,TOTH,TB,footH,LIM,cap1,capC,capL1,capLC,XS,last,fRuns:fRuns.length,fRects:fRects.length,fBottom}));
+  const counts=[];let rem=N,firstPg=true;
+  for(let guard=0;guard<500;guard++){
+    const cap=firstPg?cap1:capC,capL=firstPg?capL1:capLC;
+    if(rem<=capL){counts.push(rem);rem=0;break}
+    if(rem<=cap){                                   // the rows fit but the total row + signatures do not
+      if(capLC>=minLast&&rem>minLast){counts.push(rem-minLast);rem=minLast}
+      else{counts.push(rem);counts.push(0);rem=0;break}
+    }else{counts.push(cap);rem-=cap}
+    firstPg=false;
   }
-  if(!fitsLast(groups.length===1?HEADB:TOP2,groups[groups.length-1].length))groups.push([]);
-  const P=groups.length,conds=pgs.length-3,totalPages=1+P+conds;
-  const idxs=[0];for(let k=0;k<P;k++)idxs.push(k===0?1:2);for(let ix=3;ix<pgs.length;ix++)idxs.push(ix);
+  if(rem>0)throw new Error('Could not paginate the price list.');
+  const P=counts.length,firstCond=last+1,conds=pgs.length-firstCond,totalPages=1+P+conds;
+  const groups=[];let at=0;counts.forEach(c=>{groups.push(items.slice(at,at+c));at+=c});
+  // ---- copy pages once (shared resources) ----
+  const idxs=[0];for(let k=0;k<P;k++)idxs.push(1);for(let ix=firstCond;ix<pgs.length;ix++)idxs.push(ix);
   const cps=await doc.copyPages(src,idxs);
   const T=(pg,s,x,yTop,f,sz)=>pg.drawText(String(s),{x,y:H-yTop,size:sz,font:f,color:bk});
-  const C=(pg,s,cx,yTop,f,sz)=>T(pg,s,cx-f.widthOfTextAtSize(String(s),sz)/2,yTop,f,sz);
-  const R=(pg,s,rx,yTop,f,sz)=>T(pg,s,rx-f.widthOfTextAtSize(String(s),sz),yTop,f,sz);
+  const C=(pg,s,cx,yTop,f,sz)=>T(pg,s,cx-wd(f,s,sz)/2,yTop,f,sz);
+  const R=(pg,s,rx,yTop,f,sz)=>T(pg,s,rx-wd(f,s,sz),yTop,f,sz);
   const hline=(pg,y,x0,x1,th)=>pg.drawLine({start:{x:x0,y:H-y},end:{x:x1,y:H-y},thickness:th,color:bk});
   const vline=(pg,x,y0,y1,th)=>pg.drawLine({start:{x,y:H-y0},end:{x,y:H-y1},thickness:th,color:bk});
-  const header=(pg,n,cover)=>{
-    const b=cover?[87.31,100.12,113.7]:[90.81,100.44,111.73];
-    T(pg,'Date    :'+d.date,35.7,b[0],reg,7.65);T(pg,'Page No.: '+n+' / '+totalPages,35.7,b[1],reg,7.65);T(pg,'Offer No.: '+d.offer,35.7,b[2],reg,7.65);
-  };
-  const clip=(s,w,f,sz)=>{s=String(s);while(s.length>1&&f.widthOfTextAtSize(s,sz)>w)s=s.slice(0,-1);return s};
-  // ---- price pages: frames copied from the template, old table removed ----
-  const cover=cps[0];csSet(L,doc,cover,csFilter(csDecode(L,doc,cover),H,{header:HDR}),trash);doc.addPage(cover);
-  for(let k=0;k<P;k++){
+  const clip=(s,w,f,sz)=>{s=String(s);while(s.length>1&&wd(f,s,sz)>w)s=s.slice(0,-1);return s};
+  const isPN=u=>u.t==='text'&&u.runs.some(r=>/^\s*Page\s*No/i.test(r.text));
+  const pnOf=ix=>{for(const u of info[ix].U)if(isPN(u))return u.runs.find(r=>/^\s*Page\s*No/i.test(r.text));return null};
+  const pageNo=(pg,ix,n)=>{const r=pnOf(ix);if(r)T(pg,'Page No.: '+n+' / '+totalPages,r.x,r.yt,reg,r.size)};
+  const apply=(page,ix,pred)=>csSet(L,doc,page,csFlatten(info[ix].U.filter(u=>!isPN(u)&&!pred(u))),trash);
+  const below=cut=>u=>(u.t==='text'&&u.y!==null&&u.y>cut)||(u.t==='path'&&u.gs.length&&u.gs.every(g=>g.y0>=cut&&!(thinH(g)&&(g.x1-g.x0)>=.78*W&&g.y0>=H-150)));
+  // cover
+  apply(cps[0],0,()=>false);doc.addPage(cps[0]);pageNo(cps[0],0,1);
+  // price pages
+  groups.forEach((rows,k)=>{
     const cp=cps[1+k];
-    csSet(L,doc,cp,csFilter(csDecode(L,doc,cp),H,{cut:k===0?158:123,header:HDR}),trash);
-    const pg=doc.addPage(cp),rows=groups[k];
-    header(pg,2+k,false);
+    apply(cp,1,below(k===0?TOP1-1.5:RULE+1.2));
+    const pg=doc.addPage(cp);pageNo(pg,1,2+k);
     let y=k===0?HEADB:TOP2;
     if(k===0){
-      hline(pg,TOP1,XS[0],XS[5],1.0);
-      ['ITEM No.','ITEM NAME','QTY','Unit Price','Total Price'].forEach((s,c)=>C(pg,s,(XS[c]+XS[c+1])/2,176.8,bold,8.6));
-      hline(pg,HEADB,XS[0],XS[5],1.6);XS.forEach(x=>vline(pg,x,TOP1,HEADB,0.9));
-    }else hline(pg,TOP2,XS[0],XS[5],0.9);
+      hline(pg,TOP1,XS[0],XS[5],TH*1.1);
+      ['ITEM No.','ITEM NAME','QTY','Unit Price','Total Price'].forEach((s,c)=>C(pg,s,HC[c],TOP1+HB,bold,HSZ));
+      hline(pg,HEADB,XS[0],XS[5],TH*1.6);XS.forEach(x=>vline(pg,x,TOP1,HEADB,TH));
+    }else hline(pg,TOP2,XS[0],XS[5],TH);
     rows.forEach(r=>{
-      const yb=y+RH,bl=y+13.4;
-      XS.forEach(x=>vline(pg,x,y,yb,0.9));hline(pg,yb,XS[0],XS[5],0.9);
-      C(pg,r.no,(XS[0]+XS[1])/2,bl,reg,7.65);T(pg,clip(r.name,XS[2]-XS[1]-9,reg,7.65),108.8,bl,reg,7.65);
-      C(pg,r.qty,(XS[2]+XS[3])/2,bl,reg,7.65);C(pg,fmt2(r.unit),358.9,bl,reg,7.65);C(pg,fmt2(r.total),430.5,bl,reg,7.65);
+      const yb=y+RH,bl=y+BO;
+      XS.forEach(x=>vline(pg,x,y,yb,TH));hline(pg,yb,XS[0],XS[5],TH);
+      const cells=[r.no,clip(r.name,XS[2]-XS[1]-8,reg,RSZ),r.qty,fmt2(r.unit),fmt2(r.total)];
+      cells.forEach((s,c)=>{const a=AN[c];if(a.t==='left')T(pg,s,a.v,bl,reg,RSZ);else if(a.t==='right')R(pg,s,a.v,bl,reg,RSZ);else C(pg,s,a.v,bl,reg,RSZ)});
       y=yb;
     });
     if(k===P-1){
       const yb=y+TOTH;
-      vline(pg,XS[0],y,yb,0.9);vline(pg,XS[5],y,yb,0.9);hline(pg,yb,XS[0],XS[5],0.9);
-      T(pg,clip(d.words,XS[4]-XS[0]-12,reg,7.65),65.3,y+11.5,reg,7.65);
-      R(pg,fmt2(d.total),450.5,y+10.6,bold,9.58);
-      const dy=(yb+9.8)-250;
-      ft.rects.forEach(r=>pg.drawRectangle({x:r.x,y:H-(r.top+dy+r.h),width:r.w,height:r.h,color:rgb(r.gray,r.gray,r.gray)}));
-      ft.texts.forEach(t=>pg.drawText(t.s,{x:t.x,y:H-(t.yt+dy),size:t.size,font:t.bold?timB:tim,color:bk}));
+      vline(pg,XS[0],y,yb,TH);vline(pg,XS[5],y,yb,TH);hline(pg,yb,XS[0],XS[5],TH);
+      T(pg,clip(d.words,XS[4]-XS[0]-12,reg,WS),WX,y+WO,reg,WS);
+      R(pg,fmt2(d.total),NR,y+NO,bold,NS);
+      const dy=yb-TB;
+      fRects.forEach(g=>pg.drawRectangle({x:g.x0,y:H-(g.y1+dy),width:g.x1-g.x0,height:Math.max(g.y1-g.y0,.4),color:bk}));
+      fRuns.forEach(r=>pg.drawText(r.text,{x:r.x,y:H-(r.yt+dy),size:r.size,font:(/times/i.test(r.base)?(r.bold?timB:tim):(r.bold?bold:reg)),color:bk}));
     }
-  }
-  for(let ix=3;ix<pgs.length;ix++){
-    const cp=cps[P+ix-2];
-    csSet(L,doc,cp,csFilter(csDecode(L,doc,cp),H,{header:HDR}),trash);doc.addPage(cp);
+  });
+  // conditions pages
+  for(let ix=firstCond;ix<pgs.length;ix++){
+    const cp=cps[P+1+ix-firstCond];apply(cp,ix,()=>false);const pg=doc.addPage(cp);pageNo(pg,ix,1+P+(ix-firstCond)+1);
   }
   trash.forEach(r=>doc.context.delete(r));
-  const all=doc.getPages();
-  all.forEach((pg,idx)=>{if(idx===0)header(pg,1,true);else if(idx>P)header(pg,idx+1,false)});
   return doc.save();
 }
 
@@ -541,7 +629,7 @@ $('dbdl').onclick=async()=>{
 };
 
 /* ---------- Panel pricing + Commercial offer tabs ---------- */
-let PANELS=null,PR=null,AN='',PRN='',TPN='',TPB=null,CMO=null,TPDATE='';
+let PANELS=null,PR=null,AN='',PRN='',TPN='',TPB=null,CMO=null,TPDATE='',TPOFFER='';
 const loadScript=u=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=u;s.onload=ok;s.onerror=()=>no(new Error('Could not load '+u));document.head.appendChild(s)});
 const PDFB='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
 async function readPdf(file,max){
@@ -559,7 +647,7 @@ Object.keys(TABS).forEach(k=>{$(TABS[k][1]).onclick=()=>showTab(k)});
 $('mg').innerHTML='<option value="0">Cost only</option>'+MARGINS.map(m=>`<option value="${m}">Price at margin ${m}</option>`).join('');
 $('anf').onchange=async ev=>{
   const fl=ev.target.files[0];if(!fl)return;$('aninfo').textContent='Reading PDF...';
-  try{const pgs=await readPdf(fl);PANELS=parseAnalysis(pgs);AN=fl.name;const mt=analysisMeta(pgs);if(mt.offer)$('cof').value=mt.offer;if(mt.date&&!TPDATE)$('cdt').value=mt.date;
+  try{const pgs=await readPdf(fl);PANELS=parseAnalysis(pgs);AN=fl.name;
     if(!PANELS.length)throw new Error('No panels found. Is this the Q Analysis PDF (with selectable text)?');
     $('aninfo').textContent=`${PANELS.length} panels (by Item Number), ${PANELS.reduce((a,p)=>a+p.comps.length,0)} components found in ${fl.name}`;$('annext').disabled=false;
   }catch(x){PANELS=null;$('annext').disabled=true;$('aninfo').textContent='';alert(x.message)}
@@ -578,13 +666,11 @@ $('mg').onchange=()=>renderAn();$('tgt').oninput=()=>renderAn();
 $('tpf').onchange=async ev=>{
   const fl=ev.target.files[0];TPN=fl?fl.name:'';TPB=fl?new Uint8Array(await fl.arrayBuffer()):null;TPDATE='';
   $('tpinfo').textContent=fl?'Template loaded: '+fl.name:'';
-  if(fl){try{const mt=analysisMeta(await readPdf(fl,1));
-    if(mt.date){TPDATE=mt.date;$('cdt').value=mt.date}
-    if(mt.offer&&!$('cof').value)$('cof').value=mt.offer;
-    $('tpinfo').textContent+=mt.date?' | date taken from the template: '+mt.date:''}catch(x){}}
+  if(fl){try{const mt=analysisMeta(await readPdf(fl,1));TPDATE=mt.date||'';TPOFFER=mt.offer||'';
+    $('tpinfo').textContent+=(mt.offer?' | Offer No. '+mt.offer:'')+(mt.date?' | Date '+mt.date:'')+' (kept as in the template)'}catch(x){}}
   renderCm();
 };
-['cof','cdt'].forEach(i=>$(i).oninput=()=>renderCm());$('crd').onchange=()=>renderCm();
+$('crd').onchange=()=>renderCm();
 function renderCm(){
   const R2=window.__AN;if(!R2){$('cgen').disabled=true;return}
   const tg=parseFloat($('tgt').value)||0;
@@ -596,9 +682,9 @@ function renderCm(){
 $('cgen').onclick=async()=>{
   try{
     if(!window.PDFLib)await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js');
-    const out=await buildOfferPdf(PDFLib,TPB,{offer:$('cof').value.trim(),date:$('cdt').value.trim(),items:CMO.items,total:CMO.total,words:CMO.words});
+    const out=await buildOfferPdf(PDFLib,TPB,{items:CMO.items,total:CMO.total,words:CMO.words});
     const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'application/pdf'}));
-    a.download='Commercial_Offer_'+($('cof').value.trim().replace(/[^\w.-]+/g,'_')||'offer')+'.pdf';a.click();
+    a.download='Commercial_Offer_'+((TPOFFER||'offer').replace(/[^\w.-]+/g,'_'))+'.pdf';a.click();
   }catch(x){alert('Could not generate the PDF: '+x.message)}
 };
 function renderAn(){
